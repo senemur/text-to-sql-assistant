@@ -454,7 +454,13 @@ def run_evaluation(
                         break
                     except Exception as exc:  # noqa: BLE001
                         err_msg = str(exc).lower()
-                        if "429" in err_msg or "resource_exhausted" in err_msg or "quota" in err_msg:
+                        if (
+                            "429" in err_msg
+                            or "resource_exhausted" in err_msg
+                            or "quota" in err_msg
+                            or "rate limit" in err_msg
+                            or "too many requests" in err_msg
+                        ):
                             print(f"Rate limited on Q{q_id}. Backing off {backoff_delay}s (retry {retry_i+1}/{max_backoff_retries})...")
                             time.sleep(backoff_delay)
                         else:

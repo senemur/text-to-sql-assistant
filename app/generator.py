@@ -1,6 +1,8 @@
 import json
 import re
+from urllib.parse import urlparse
 
+import httpx
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -30,25 +32,74 @@ class SQLResponse(BaseModel):
     )
 
 
-def call_llm(system: str, user: str) -> LLMResult:
-    """
-    Call LLM provider (Gemini) behind a single function abstraction.
-    Returns LLMResult containing generated text, token usage, and model name.
-    """
-    if settings.LLM_PROVIDER == "mock":
-        return LLMResult(
-            text=json.dumps(
-                {
-                    "sql": "SELECT COUNT(*) AS customer_count FROM customer LIMIT 100;",
-                    "explanation": "Mock SQL response for testing without API keys.",
-                    "needs_clarification": False,
-                }
-            ),
-            input_tokens=15,
-            output_tokens=25,
-            model="mock",
+def _is_local_base_url(base_url: str) -> bool:
+    """Return True if the configured LLM base URL points to a local server (e.g. Ollama)."""
+    hostname = (urlparse(base_url).hostname or "").lower()
+    return hostname in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+
+
+def _call_openai_compatible(system: str, user: str) -> LLMResult:
+    """Call an OpenAI-compatible Chat Completions endpoint (Groq, Cerebras, OpenRouter, Ollama)."""
+    base_url = settings.LLM_BASE_URL.rstrip("/")
+    api_key = settings.effective_api_key
+
+    if not api_key and not _is_local_base_url(base_url):
+        raise ValueError(
+            "LLM_API_KEY is not set. Please provide your API key (e.g. Groq) in the .env file."
         )
 
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    payload = {
+        "model": settings.LLM_MODEL,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+    }
+
+    response = httpx.post(
+        f"{base_url}/chat/completions",
+        headers=headers,
+        json=payload,
+        timeout=60.0,
+    )
+
+    if response.status_code == 429:
+        raise RuntimeError(f"429 Rate limit exceeded from LLM provider: {response.text}")
+    if response.status_code >= 400:
+        raise RuntimeError(
+            f"LLM provider HTTP {response.status_code} error: {response.text}"
+        )
+
+    data = response.json()
+    choices = data.get("choices") or []
+    if not choices:
+        raise ValueError("Received empty choices from OpenAI-compatible LLM provider.")
+
+    content = (choices[0].get("message") or {}).get("content") or ""
+    if not content.strip():
+        raise ValueError("Received empty response text from OpenAI-compatible LLM provider.")
+
+    usage = data.get("usage") or {}
+    input_tokens = int(usage.get("prompt_tokens") or 0)
+    output_tokens = int(usage.get("completion_tokens") or 0)
+    model_name = data.get("model") or settings.LLM_MODEL
+
+    return LLMResult(
+        text=content,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        model=model_name,
+    )
+
+
+def _call_gemini(system: str, user: str) -> LLMResult:
+    """Call Google Gemini via google-genai SDK."""
     api_key = settings.effective_api_key
     if not api_key:
         raise ValueError(
@@ -87,12 +138,41 @@ def call_llm(system: str, user: str) -> LLMResult:
     )
 
 
+def call_llm(system: str, user: str) -> LLMResult:
+    """
+    Call configured LLM provider behind a single function abstraction.
+    Supports 'openai_compatible' (Groq, Cerebras, OpenRouter, Ollama), 'gemini', and 'mock'.
+    Returns LLMResult containing generated text, token usage, and model name.
+    """
+    if settings.LLM_PROVIDER == "mock":
+        return LLMResult(
+            text=json.dumps(
+                {
+                    "sql": "SELECT COUNT(*) AS customer_count FROM customer LIMIT 100;",
+                    "explanation": "Mock SQL response for testing without API keys.",
+                    "needs_clarification": False,
+                }
+            ),
+            input_tokens=15,
+            output_tokens=25,
+            model="mock",
+        )
+
+    if settings.LLM_PROVIDER == "gemini":
+        return _call_gemini(system=system, user=user)
+
+    return _call_openai_compatible(system=system, user=user)
+
+
 def parse_sql_response(raw_text: str) -> SQLResponse:
     """
     Parse LLM output into SQLResponse.
     Handles raw JSON, markdown-fenced ```json code blocks, and stray leading/trailing text.
     """
     cleaned = raw_text.strip()
+
+    # 0. Strip <think>...</think> reasoning blocks emitted by open-source reasoning models
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
 
     # 1. Remove markdown code fences if present (e.g. ```json ... ```)
     fence_pattern = r"^```(?:json)?\s*([\s\S]*?)\s*```$"
