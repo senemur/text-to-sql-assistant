@@ -45,7 +45,7 @@ def _call_openai_compatible(system: str, user: str) -> LLMResult:
 
     if not api_key and not _is_local_base_url(base_url):
         raise ValueError(
-            "LLM_API_KEY is not set. Please provide your API key (e.g. Groq) in the .env file."
+            "LLM_API_KEY is not set. Please provide your API key (e.g. Cerebras) in the .env file."
         )
 
     headers = {"Content-Type": "application/json"}

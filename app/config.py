@@ -35,13 +35,14 @@ class Settings(BaseSettings):
     ROW_CAP: int = 100
     MAX_RETRIES: int = 2
 
-    # LLM Settings (OpenAI-compatible default: Groq, also supports Gemini and mock)
+    # LLM Settings (OpenAI-compatible default: Cerebras, also supports Groq, OpenRouter, Ollama, Gemini, mock)
     LLM_PROVIDER: Literal["openai_compatible", "gemini", "mock"] = "openai_compatible"
     LLM_BASE_URL: str = Field(
-        default="https://api.groq.com/openai/v1", alias="LLM_BASE_URL"
+        default="https://api.cerebras.ai/v1", alias="LLM_BASE_URL"
     )
-    LLM_MODEL: str = Field(default="llama-3.3-70b-versatile", alias="LLM_MODEL")
+    LLM_MODEL: str = Field(default="gpt-oss-120b", alias="LLM_MODEL")
     LLM_API_KEY: str = Field(default="", alias="LLM_API_KEY")
+    CEREBRAS_API_KEY: str = Field(default="", alias="CEREBRAS_API_KEY")
     GROQ_API_KEY: str = Field(default="", alias="GROQ_API_KEY")
     GEMINI_API_KEY: str = Field(default="", alias="GEMINI_API_KEY")
     GOOGLE_API_KEY: str = Field(default="", alias="GOOGLE_API_KEY")
@@ -155,15 +156,15 @@ class Settings(BaseSettings):
     DAILY_REQUEST_CAP: int = Field(default=1000, alias="DAILY_REQUEST_CAP")
 
     # Pricing for eval cost estimation (per 1M tokens)
-    # Default: Groq Llama 3.3 70B ($0.59 / 1M input, $0.79 / 1M output; $0 on free tier)
-    INPUT_TOKEN_PRICE_PER_M: float = 0.59
-    OUTPUT_TOKEN_PRICE_PER_M: float = 0.79
+    # Default: Cerebras gpt-oss-120b ($0.25 / 1M input, $0.69 / 1M output; $0 on free tier)
+    INPUT_TOKEN_PRICE_PER_M: float = 0.25
+    OUTPUT_TOKEN_PRICE_PER_M: float = 0.69
 
     @property
     def effective_api_key(self) -> str:
         if self.LLM_PROVIDER == "gemini":
             return self.GEMINI_API_KEY or self.GOOGLE_API_KEY
-        return self.LLM_API_KEY or self.GROQ_API_KEY
+        return self.LLM_API_KEY or self.CEREBRAS_API_KEY or self.GROQ_API_KEY
 
 
 settings = Settings()

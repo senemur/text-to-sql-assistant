@@ -188,6 +188,7 @@ def test_call_llm_openai_compatible_missing_key_raises(
     monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
     monkeypatch.setattr(settings, "LLM_BASE_URL", "https://api.groq.com/openai/v1")
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    monkeypatch.setattr(settings, "CEREBRAS_API_KEY", "")
     monkeypatch.setattr(settings, "GROQ_API_KEY", "")
 
     with pytest.raises(ValueError, match="LLM_API_KEY is not set"):
@@ -205,6 +206,7 @@ def test_call_llm_openai_compatible_local_allows_empty_key(
     monkeypatch.setattr(settings, "LLM_BASE_URL", "http://localhost:11434/v1")
     monkeypatch.setattr(settings, "LLM_MODEL", "qwen2.5-coder:7b")
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    monkeypatch.setattr(settings, "CEREBRAS_API_KEY", "")
     monkeypatch.setattr(settings, "GROQ_API_KEY", "")
 
     mock_resp = MagicMock()

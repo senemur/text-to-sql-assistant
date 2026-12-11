@@ -32,9 +32,11 @@ services:
       - DB_PORT=5432
       - DB_NAME=chinook
       - DATABASE_URL_READONLY=postgresql+psycopg2://llm_readonly:readonly_secret@postgres:5432/chinook
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-gemini-2.5-flash}
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - LLM_PROVIDER=${LLM_PROVIDER:-openai_compatible}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.cerebras.ai/v1}
+      - LLM_MODEL=${LLM_MODEL:-gpt-oss-120b}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - API_PORT=8000
       - STREAMLIT_ORIGIN=http://localhost:8501
     depends_on:
