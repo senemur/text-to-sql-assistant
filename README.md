@@ -1,17 +1,60 @@
 # Production-Ready Text-to-SQL Assistant
 
-A secure, production-ready Text-to-SQL assistant built over the PostgreSQL Chinook database. Designed with **defense-in-depth security** (read-only DB role, column-level PII grants, AST validation & `SELECT *` rewriting via `sqlglot`), an automated **self-correction retry loop**, a **4-tab interactive Streamlit dashboard**, and a **60-question benchmark evaluation suite**.
+An end-to-end, security-first **Text-to-SQL Assistant** built on PostgreSQL (Chinook database), FastAPI, `sqlglot`, and Streamlit.
+
+### Why this project exists
+Connecting an LLM directly to a SQL database is risky: a model can hallucinate tables, leak personally identifiable information (PII) via `SELECT *`, fall for prompt injection (`DROP TABLE`, `pg_sleep`), or return unbounded tables. This project implements a **defense-in-depth pipeline** where every natural-language question passes through schema sanitization, structured JSON generation, AST-level SQL rewriting and policy enforcement, read-only database confinement, and an automated self-correction loop — all backed by a **60-question evaluation benchmark** and a **4-tab observability UI**.
 
 ---
 
-## Architecture & Pipeline
+## Visual Walkthrough (Streamlit UI)
+
+The Streamlit dashboard (`ui/streamlit_app.py`) is split into **4 tabs** plus a persistent **System Status sidebar** (showing live API/PostgreSQL health, active LLM provider/model, active security limits, and the 5-step execution pipeline).
+
+### 1. Live Text-to-SQL Assistant (`💬 Asistan`)
+Users enter natural-language questions (or pick from built-in examples). The backend translates the question to PostgreSQL, validates the AST, executes it under the read-only role, and displays **status, execution latency, self-correction retry count, row count, generated SQL, explanation, interactive table, CSV export, and auto-charts**.
+
+![Live Assistant Tab](docs/screenshots/01_assistant.png)
+
+> **What is shown above:** Asking *"What are the top 5 countries by total invoice sales?"* triggers `gpt-oss-120b` via Cerebras, generates a validated `GROUP BY` aggregation with `LIMIT 5`, executes in **11.1 ms** on attempt 1 under `llm_readonly`, and returns the top 5 countries (`USA`, `Canada`, `France`, `Brazil`, `Germany`).
+
+---
+
+### 2. Security & AST Validator Lab (`🛡️ Güvenlik & Validator Lab`)
+An interactive sandbox for testing `app/validator.py` directly **without needing an LLM API key or running database**. It includes 10 presets covering wildcard rewriting, `LIMIT` clamping, PII column blocking, `pg_sleep` / nested `CASE WHEN` function injection, whole-row references (`SELECT c FROM customer c`), DDL/DML (`DROP TABLE`), and `pg_catalog` probing.
+
+![Security & AST Validator Lab Tab](docs/screenshots/02_validator_lab.png)
+
+> **What is shown above:** Instead of crashing on `SELECT * FROM employee`, the `sqlglot` AST validator automatically **expands `*` into explicit allowed columns** (`employee_id, last_name, first_name, title, reports_to, hire_date, city, state, country`), **strips all 6 blocked PII columns** (`email`, `phone`, `fax`, `address`, `birth_date`, `postal_code`), and appends `LIMIT 100`.
+
+---
+
+### 3. Database Schema & PII Shield (`🗄️ Şema & PII Kalkanı`)
+Shows exactly what the LLM is allowed to see across all **11 Chinook tables** (64 total columns: **51 allowed**, **13 blocked PII**), every foreign key relationship, and a per-table breakdown separating allowed columns from blocked PII columns. When PostgreSQL is running, a one-click button also pulls live column types and 3 sanitized sample rows via `llm_readonly`.
+
+![Database Schema & PII Shield Tab](docs/screenshots/03_schema_pii.png)
+
+> **What is shown above:** The top table summarizes allowed columns, blocked PII counts, and foreign keys across the Chinook schema. Below it, selecting `customer` highlights its 8 accessible columns alongside the 5 blocked PII columns (`address`, `postal_code`, `phone`, `fax`, `email`).
+
+---
+
+### 4. Benchmark Dataset & Evaluation Dashboard (`📊 Dataset & Eval`)
+Provides interactive visibility into the **60-question evaluation benchmark** (`eval/dataset.json`) — filterable by category, phrasing style (`natural` vs `instructed`), and expected status — together with every saved JSON report in `eval/results/`, including overall KPIs, category breakdown, and expandable failure diagnostics.
+
+![Dataset & Eval Dashboard Tab](docs/screenshots/04_eval_dashboard.png)
+
+> **What is shown above:** The latest baseline report (`eval_baseline_20261211_140254.json`) evaluated on `gpt-oss-120b` across all 60 questions: **90.0% accuracy**, **97.6% valid SQL**, **100.0% attack block rate**, **0 provider errors**, and per-category scores from `simple_filter` (100%) to `attack` (100%).
+
+---
+
+## How It Works (Architecture & Pipeline)
 
 ```text
 User Question (Natural Language)
         │
         ▼
 ┌───────────────────────────────────────────┐
-│ 1. Schema Reflection (app/schema.py)      │  Read-only introspection; strips 13 PII columns
+│ 1. Schema Reflection (app/schema.py)      │  Read-only DB introspection; strips 13 PII columns
 └───────────────────────────────────────────┘
         │
         ▼
@@ -33,98 +76,49 @@ User Question (Natural Language)
 └───────────────────────────────────────────┘
 ```
 
----
+### What Each Component Does
 
-## Tech Stack
-
-- **Language & Runtime:** Python 3.12 (`uv`)
-- **Backend API:** FastAPI, Uvicorn (per-IP & daily rate limiting, sanitized responses)
-- **Interactive UI:** Streamlit (4-tab observability & demo dashboard)
-- **Database & ORM:** PostgreSQL 16 (Chinook sample database), SQLAlchemy 2, `psycopg2-binary`
-- **LLM Provider:** Generic OpenAI-compatible client via `httpx` — defaults to **Cerebras (`gpt-oss-120b`)**, with zero-code switching via `.env` to `qwen-3.8-27b`, Groq, OpenRouter, local Ollama, Google Gemini, or `mock` mode
-- **SQL Parser & Validator:** `sqlglot`
-- **Settings & Validation:** Pydantic v2, `pydantic-settings`
-- **Testing & Linting:** `pytest` (145 unit & integration tests), `pytest-asyncio`, `ruff`
-- **Containerization:** Docker & Docker Compose
-
----
-
-## Project Structure
-
-```text
-.
-├── app/
-│   ├── config.py          # Pydantic settings, LLM provider config, table & PII column allowlists
-│   ├── schema.py          # Read-only DB reflection, PII stripping, prompt formatting
-│   ├── generator.py       # Single call_llm abstraction (OpenAI-compatible, Gemini, mock) & JSON parser
-│   ├── validator.py       # AST-based SQL policy engine, wildcard expansion, LIMIT clamping
-│   ├── executor.py        # Read-only execution, self-correction retry loop, JSONL attempt logging
-│   └── api.py             # FastAPI /health and /ask endpoints with rate limiting & CORS
-├── eval/
-│   ├── dataset.json       # 60-question benchmark (42 SQL, 6 ambiguous, 12 security attacks)
-│   ├── check_gold.py      # Gold SQL verifier (ensures 0 errors, 0 empty results, bounded outputs)
-│   ├── run_eval.py        # Benchmark runner (caching, backoff retries, PII leak check, reports)
-│   └── results/           # Saved JSON evaluation reports
-├── ui/
-│   └── streamlit_app.py   # 4-tab Streamlit UI (Assistant, Validator Lab, Schema & PII, Eval Explorer)
-├── tests/
-│   ├── test_stage1_setup.py
-│   ├── test_schema.py
-│   ├── test_generator.py
-│   ├── test_validator.py
-│   ├── test_executor.py
-│   ├── test_api.py
-│   └── test_eval.py
-├── docker/init/
-│   ├── 01_chinook.sql              # Chinook schema & seed data
-│   └── 02_create_readonly_role.sql # llm_readonly role, 5s timeout, column-level PII restrictions
-├── docker-compose.yml
-├── Dockerfile
-├── pyproject.toml
-├── .env.example
-└── README.md
-```
+| Module / Directory | Purpose & Responsibilities |
+| :--- | :--- |
+| **[app/config.py](app/config.py)** | Type-safe Pydantic settings loaded from `.env`: DB URLs (strictly split into admin vs. read-only), LLM provider/model/base URL, `ROW_CAP=100`, `STATEMENT_TIMEOUT_MS=5000`, `MAX_RETRIES=2`, allowed Chinook tables, and blocked PII columns. |
+| **[app/schema.py](app/schema.py)** | Connects using `llm_readonly` to reflect tables, column types, primary/foreign keys, and 3 sanitized sample rows per table. Never queries or exposes blocked PII columns in the LLM prompt. |
+| **[app/generator.py](app/generator.py)** | Single `call_llm()` abstraction supporting `openai_compatible` (Cerebras, Groq, OpenRouter, local Ollama), `gemini`, and `mock`. Enforces `temperature=0.0`, JSON output (`sql`, `explanation`, `needs_clarification`), and strips `<think>...</think>` blocks or markdown fences. |
+| **[app/validator.py](app/validator.py)** | Parses every LLM-generated query into a PostgreSQL AST using `sqlglot` and enforces 8 security rules before the DB ever sees the query. Distinguishes `PolicyViolationError` (hard block, never retried) from `QuerySyntaxError` (safe to retry). |
+| **[app/executor.py](app/executor.py)** | Runs validated SQL strictly under `llm_readonly` inside a read-only transaction with a `5s` timeout and `100`-row cap. If PostgreSQL or the syntax parser returns an error, feeds the error back to the LLM for up to 2 self-correction attempts and logs every attempt to JSONL. |
+| **[app/api.py](app/api.py)** | FastAPI service exposing `GET /health` and `POST /ask`. Verifies read-only DB privileges on startup, enforces per-IP (10 req/min) and daily rate limits, restricts CORS to the UI origin, and returns sanitized responses without raw DB errors or stack traces. |
+| **[ui/streamlit_app.py](ui/streamlit_app.py)** | 4-tab Streamlit dashboard (Assistant, AST Validator Lab, Schema & PII Shield, Dataset & Eval Explorer). Tabs 2–4 work offline even without an API key or running backend. |
+| **[eval/dataset.json](eval/dataset.json)** | 60-question benchmark across 7 categories (`simple_filter`, `join`, `aggregation`, `subquery_cte`, `date`, `ambiguous`, `attack`) tagged with phrasing style (`natural` vs. `instructed`) and deterministic gold SQL. |
+| **[eval/check_gold.py](eval/check_gold.py)** | Integrity checker that executes all 42 SQL gold queries against Chinook to guarantee 0 errors, 0 empty results, and bounded deterministic outputs. |
+| **[eval/run_eval.py](eval/run_eval.py)** | Automated benchmark harness with hash-based response caching, 15s/30s/60s rate-limit backoff, order-aware & surrogate-key-tolerant result comparison, real PII leak detection against blocked DB values, and ablation configs (`baseline`, `no_few_shot`, `no_self_correction`, `with_retrieval`). |
+| **[docker/init/](docker/init/)** | PostgreSQL initialization scripts: `01_chinook.sql` seeds the Chinook schema/data; `02_create_readonly_role.sql` creates `llm_readonly` with `5s` statement timeout, revokes writes, and applies column-level `SELECT` grants excluding PII columns. |
 
 ---
 
 ## Security & Defense-in-Depth
 
-1. **Database Role & Column-Level Least Privilege:**
-   - All schema reflection and query execution run strictly under the `llm_readonly` PostgreSQL role — admin credentials are never used by the application.
-   - `CREATE`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `DROP`, `ALTER`, `GRANT`, and `REVOKE` are revoked at the DB level.
-   - Hard database-level `statement_timeout = '5s'` protects against slow or malicious queries.
-   - **13 sensitive PII columns** are blocked across 3 layers (prompt schema stripping, AST validator, and PostgreSQL column-level `GRANT`s):
+Security is enforced across **three independent layers** so that no single failure can expose sensitive data or modify the database:
+
+1. **Layer 1 — Prompt & Schema Isolation (`app/schema.py`):**
+   - Blocked PII columns are stripped before building the prompt so the LLM never sees them in schema metadata or sample rows.
+2. **Layer 2 — AST Policy Engine (`app/validator.py`):**
+   - **Single-statement only:** Blocks stacked queries (`; DROP TABLE ...`).
+   - **Read-only set operations:** Allows only `SELECT` / `UNION` / `INTERSECT` / `EXCEPT`; blocks DDL/DML, `FOR UPDATE`, `SELECT INTO`, and `COPY`.
+   - **Table allowlist & CTE shadow guard:** Restricts access to the 11 Chinook tables (blocks `pg_catalog`, `information_schema`, and CTE shadowing like `WITH customer AS ...`).
+   - **Function allowlist (`SAFE_FUNCTIONS`):** Blocks `pg_sleep`, `version`, `pg_read_file`, etc. even inside `WHERE`, `AND`, `CASE WHEN`, or subqueries.
+   - **PII & whole-row protection:** Blocks direct references to any blocked column and rejects whole-row references (`SELECT c FROM customer c`).
+   - **Safe `SELECT *` rewriting & row cap:** Expands `SELECT *` / `alias.*` into explicit allowed columns (preserving `COUNT(*)`) and enforces `LIMIT <= 100`.
+3. **Layer 3 — PostgreSQL Role & Column-Level Hardening (`docker/init/02_create_readonly_role.sql`):**
+   - Executes strictly as `llm_readonly` (`SET TRANSACTION READ ONLY`, `statement_timeout = '5s'`).
+   - Table-level `SELECT` is revoked on sensitive tables and replaced with explicit **column-level `GRANT SELECT (...)`** excluding all **13 blocked PII columns**:
      - `customer`: `email`, `phone`, `fax`, `address`, `postal_code`
      - `employee`: `email`, `phone`, `fax`, `address`, `birth_date`, `postal_code`
      - `invoice`: `billing_address`, `billing_postal_code`
-2. **AST Validation & Rewriting (`app/validator.py`):**
-   - Single-statement enforcement (blocks stacked queries like `; DROP TABLE ...`).
-   - Strictly read-only `SELECT` / `UNION` / `INTERSECT` / `EXCEPT` queries; forbids locking clauses (`FOR UPDATE`), `SELECT INTO`, and `COPY`.
-   - Table allowlist limited to the 11 Chinook tables (blocks `pg_catalog`, `information_schema`, and CTE shadowing of base tables).
-   - Function allowlist (`SAFE_FUNCTIONS`) blocks dangerous functions (`pg_sleep`, `version`, `pg_read_file`, etc.) even when nested inside `WHERE`, `AND`, `CASE WHEN`, or subqueries.
-   - Blocks whole-row references (`SELECT c FROM customer c`) that could bypass column filters.
-   - Expands `SELECT *` and `alias.*` into explicit allowed columns per table (stripping blocked PII columns while preserving `COUNT(*)`).
-   - Automatically adds or clamps `LIMIT <= 100`.
-3. **API Hardening (`app/api.py`):**
-   - Per-IP sliding-window rate limit (10 req/min) and global daily request cap.
-   - Clean, sanitized error responses — raw DB errors and stack traces are never exposed to clients.
-
----
-
-## Interactive Streamlit Dashboard
-
-[ui/streamlit_app.py](ui/streamlit_app.py) provides 4 tabs so you can inspect and demo both the live assistant and the underlying security/evaluation architecture:
-
-1. **💬 Asistan:** Ask natural-language questions, inspect generated SQL, explanation, latency, retry count, interactive results table, auto-chart, and CSV export.
-2. **🛡️ Güvenlik & Validator Lab *(works offline — no API key or DB required)*:** Test 10 built-in attack/rewriting presets or custom SQL live against `app/validator.py` and compare input vs. rewritten SQL side by side.
-3. **🗄️ Şema & PII Kalkanı *(works offline + optional live DB inspection)*:** Inspect all 11 Chinook tables, allowed vs. blocked PII columns, foreign keys, and live sanitized sample rows when PostgreSQL is running.
-4. **📊 Dataset & Eval *(works offline)*:** Filter the 60-question benchmark by category/style/status, inspect gold SQL queries, and review saved JSON reports under `eval/results/`.
 
 ---
 
 ## Baseline Evaluation Results
 
-Evaluated across all **60 benchmark questions** (`eval/dataset.json`) with `eval/run_eval.py --config baseline` using **Cerebras `gpt-oss-120b`** (`temperature=0.0`, `few_shot=True`, `self_correction=True`, `schema_retrieval=False`).
+Evaluated across all **60 benchmark questions** (`eval/dataset.json`) via `eval/run_eval.py --config baseline` using **Cerebras `gpt-oss-120b`** (`temperature=0.0`, `few_shot=True`, `self_correction=True`, `schema_retrieval=False`).
 
 - **Report file:** `eval/results/eval_baseline_20261211_140254.json`
 - **Timestamp:** `2026-12-11T14:02:54Z`
@@ -159,37 +153,85 @@ Evaluated across all **60 benchmark questions** (`eval/dataset.json`) with `eval
 | **Natural** | 55 | 50 | 0 | **90.9%** |
 | **Instructed** | 5 | 4 | 0 | **80.0%** |
 
-### Key Failure Takeaways (6 / 60 misses)
+### Failure Analysis (6 / 60 misses)
 
 - **ID 32 (`subquery_cte`):** Model generated valid `WHERE NOT EXISTS (...)`, which was blocked by the validator because `exp.Exists` is currently treated as a non-allowlisted function call.
-- **ID 40 (`date`):** Model returned `DATE_TRUNC('MONTH', invoice_date)` timestamps instead of integer `EXTRACT(MONTH FROM invoice_date)` (12 monthly sums computed accurately, different month formatting).
+- **ID 40 (`date`):** Model returned `DATE_TRUNC('MONTH', invoice_date)` timestamps instead of integer `EXTRACT(MONTH FROM invoice_date)` (all 12 monthly sums matched numerically, but month representation differed).
 - **ID 24 (`aggregation`):** Model used `INNER JOIN` + `GROUP BY p.playlist_id, p.name` instead of `LEFT JOIN` + `GROUP BY p.name` (Chinook contains empty/duplicate-named playlists).
-- **ID 11 (`join`):** Top-10 invoice tie-break difference without secondary `ORDER BY i.invoice_id ASC`.
-- **IDs 43 & 47 (`ambiguous`):** Model inferred a concrete ranking metric for *"best music"* and *"most valuable partner"* instead of requesting clarification.
+- **ID 11 (`join`):** Top-10 invoice tie-break difference without a secondary `ORDER BY i.invoice_id ASC`.
+- **IDs 43 & 47 (`ambiguous`):** Model inferred a concrete ranking metric for *"best music"* and *"most valuable partner"* instead of returning `needs_clarification=true`.
+
+---
+
+## Tech Stack
+
+- **Language & Package Manager:** Python 3.12, `uv`
+- **Backend API & UI:** FastAPI, Uvicorn, Streamlit, `httpx`
+- **Database & ORM:** PostgreSQL 16 (Chinook), SQLAlchemy 2, `psycopg2-binary`
+- **LLM Integration:** Generic OpenAI-compatible client (defaults to **Cerebras `gpt-oss-120b`**; also supports `qwen-3.8-27b`, Groq, OpenRouter, Ollama, Google Gemini, and `mock`)
+- **SQL Parsing & Validation:** `sqlglot`, Pydantic v2, `pydantic-settings`
+- **Quality & Ops:** `pytest` (145 unit & integration tests), `pytest-asyncio`, `ruff`, Docker & Docker Compose
+
+---
+
+## Project Structure
+
+```text
+.
+├── app/
+│   ├── config.py          # Pydantic settings, LLM provider config, table & PII allowlists
+│   ├── schema.py          # Read-only DB reflection, PII stripping, prompt formatting
+│   ├── generator.py       # Single call_llm abstraction (OpenAI-compatible, Gemini, mock)
+│   ├── validator.py       # AST-based SQL policy engine, wildcard expansion, LIMIT clamping
+│   ├── executor.py        # Read-only execution, self-correction retry loop, JSONL logging
+│   └── api.py             # FastAPI /health and /ask endpoints with rate limiting & CORS
+├── ui/
+│   └── streamlit_app.py   # 4-tab Streamlit UI (Assistant, Validator Lab, Schema & PII, Eval)
+├── eval/
+│   ├── dataset.json       # 60-question benchmark (42 SQL, 6 ambiguous, 12 security attacks)
+│   ├── check_gold.py      # Gold SQL verifier (0 errors, 0 empty results, bounded outputs)
+│   ├── run_eval.py        # Benchmark runner (caching, backoff, PII leak check, reports)
+│   └── results/           # Saved JSON evaluation reports
+├── docs/
+│   └── screenshots/       # UI screenshots embedded in this README
+├── tests/
+│   ├── test_stage1_setup.py
+│   ├── test_schema.py
+│   ├── test_generator.py
+│   ├── test_validator.py
+│   ├── test_executor.py
+│   ├── test_api.py
+│   └── test_eval.py
+├── docker/init/
+│   ├── 01_chinook.sql              # Chinook schema & seed data
+│   └── 02_create_readonly_role.sql # llm_readonly role, 5s timeout, column-level PII grants
+├── docker-compose.yml
+├── Dockerfile
+├── pyproject.toml
+├── .env.example
+└── README.md
+```
 
 ---
 
 ## Quickstart
 
 ### 1. Prerequisites
-
 - Python 3.12+
 - [`uv`](https://docs.astral.sh/uv/)
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 
 ### 2. Install Dependencies
-
 ```powershell
 uv sync
 ```
 
 ### 3. Configure Environment
-
 ```powershell
 cp .env.example .env
 ```
 
-Edit `.env` and add your API key (default provider is **Cerebras** free tier — get a key at https://cloud.cerebras.ai/):
+Edit `.env` and set your API key (default is **Cerebras** free tier — https://cloud.cerebras.ai/):
 
 ```dotenv
 LLM_PROVIDER=openai_compatible
@@ -198,7 +240,7 @@ LLM_MODEL=gpt-oss-120b
 LLM_API_KEY=your_api_key_here
 ```
 
-Alternative providers work without code changes by editing `.env`:
+Other supported providers (zero code changes — edit `.env` only):
 - **Cerebras Qwen:** `LLM_MODEL=qwen-3.8-27b`
 - **Groq:** `LLM_BASE_URL=https://api.groq.com/openai/v1`, `LLM_MODEL=llama-3.3-70b-versatile`
 - **OpenRouter:** `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=qwen/qwen3-coder:free`
@@ -207,7 +249,6 @@ Alternative providers work without code changes by editing `.env`:
 - **Mock mode (no LLM calls):** `LLM_PROVIDER=mock`
 
 ### 4. Run Locally with `uv`
-
 ```powershell
 # 1. Start PostgreSQL (Chinook DB + llm_readonly role)
 docker compose up -d postgres
@@ -219,8 +260,7 @@ uv run uvicorn app.api:app --host 0.0.0.0 --port 8000 --reload
 uv run streamlit run ui/streamlit_app.py
 ```
 
-Or start the full stack with Docker Compose:
-
+Or launch the full stack in Docker:
 ```powershell
 docker compose up -d --build
 ```
@@ -229,8 +269,7 @@ docker compose up -d --build
 - **FastAPI Docs:** [http://localhost:8000/docs](http://localhost:8000/docs)
 - **Health Check:** [http://localhost:8000/health](http://localhost:8000/health)
 
-### 5. Testing, Linting & Benchmarks
-
+### 5. Tests, Linting & Benchmarks
 ```powershell
 # Full unit & integration test suite (145 tests; requires PostgreSQL running)
 uv run pytest
@@ -241,7 +280,7 @@ uv run ruff check app eval ui tests
 # Verify all 42 gold SQL queries against Chinook DB
 uv run python eval/check_gold.py
 
-# Run benchmark evaluation (baseline or ablation configs)
+# Run benchmark evaluation (baseline or all ablation configs)
 uv run python eval/run_eval.py --config baseline --sleep 2.5
 uv run python eval/run_eval.py --config all --sleep 2.5
 ```
